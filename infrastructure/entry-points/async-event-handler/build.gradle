@@ -1,0 +1,6 @@
+dependencies {
+    implementation 'io.cloudevents:cloudevents-core:5.1.0'
+    implementation 'org.reactivecommons:async-commons-rabbit-starter:7.9.0'
+    implementation 'tools.jackson.core:jackson-databind'
+    implementation 'io.micrometer:micrometer-core'
+}

@@ -1,0 +1,95 @@
+server:
+  port: ${SERVER_PORT:8080}
+
+spring:
+  application:
+    name: "EcommerceWebFlux"
+  devtools:
+    add-properties: false
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USER:ecommerce_mq}
+    password: ${RABBITMQ_PASSWORD:change_me_local_only}
+
+adapters:
+  r2dbc:
+    host: ${DB_HOST:localhost}
+    port: ${DB_PORT:5432}
+    database: ${DB_NAME:ecommerce_restaurante}
+    schema: ${DB_SCHEMA:public}
+    username: ${DB_USER:ecommerce_user}
+    password: ${DB_PASSWORD:change_me_local_only}
+
+adapter:
+  restconsumer:
+    timeout: ${GEMINI_HTTP_TIMEOUT_MS:15000}
+    url: ${GEMINI_BASE_URL:https://generativelanguage.googleapis.com}
+
+cors:
+  allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:4200,http://localhost:8080}
+
+app:
+  business:
+    name: ${APP_BUSINESS_NAME:Chow Yinn}
+  db:
+    init-schema: ${APP_DB_INIT_SCHEMA:true}
+  security:
+    jwt:
+      secret: ${JWT_SECRET:cGxlYXNlLWNoYW5nZS10aGlzLWxvY2FsLWRldi1qd3Qtc2VjcmV0LWluLXByb2R1Y3Rpb24tMjU2Yml0cw==}
+      expiration-ms: ${JWT_EXPIRATION_MS:3600000}
+    oauth2:
+      frontend-redirect-url: ${OAUTH2_FRONTEND_REDIRECT_URL:http://localhost:4200/login}
+    bootstrap-admin:
+      email: ${APP_BOOTSTRAP_ADMIN_EMAIL:}
+      password: ${APP_BOOTSTRAP_ADMIN_PASSWORD:}
+      name: ${APP_BOOTSTRAP_ADMIN_NAME:Administrador}
+  storage:
+    gcs:
+      enabled: ${APP_GCS_ENABLED:false}
+      bucket-name: ${GCS_BUCKET_NAME:menu-images}
+    local:
+      dir: ${APP_LOCAL_UPLOAD_DIR:uploads}
+      public-base-url: ${APP_LOCAL_UPLOAD_BASE_URL:http://localhost:8080/uploads}
+  agent:
+    enabled: ${APP_AGENT_ENABLED:false}
+    gemini:
+      api-key: ${GEMINI_API_KEY:}
+      model: ${GEMINI_MODEL:gemini-2.5-flash}
+    whatsapp:
+      graph-url: ${WHATSAPP_GRAPH_URL:https://graph.facebook.com/v22.0}
+      verify-token: ${WHATSAPP_VERIFY_TOKEN:}
+      access-token: ${WHATSAPP_ACCESS_TOKEN:}
+      phone-number-id: ${WHATSAPP_PHONE_NUMBER_ID:}
+      app-secret: ${WHATSAPP_APP_SECRET:}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: "health,prometheus"
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  health:
+    circuitbreakers:
+      enabled: true
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      geminiApi:
+        registerHealthIndicator: true
+        failureRateThreshold: 50
+        slowCallRateThreshold: 50
+        slowCallDurationThreshold: "8s"
+        permittedNumberOfCallsInHalfOpenState: 3
+        slidingWindowSize: 10
+        minimumNumberOfCalls: 5
+        waitDurationInOpenState: "15s"

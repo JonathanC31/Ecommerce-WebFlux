@@ -1,0 +1,12 @@
+dependencies {
+    implementation 'org.springframework.boot:spring-boot-starter-webclient'
+    implementation 'io.github.resilience4j:resilience4j-spring-boot4:2.4.0'
+    implementation 'io.github.resilience4j:resilience4j-reactor:2.4.0'
+    implementation 'io.micrometer:micrometer-core'
+    implementation 'tools.jackson.core:jackson-databind'
+    implementation 'com.google.cloud:google-cloud-storage:2.48.0'
+
+    testImplementation 'org.springframework.boot:spring-boot-starter-webclient-test'
+    testImplementation 'com.squareup.okhttp3:okhttp:5.5.1'
+    testImplementation 'com.squareup.okhttp3:mockwebserver:5.5.1'
+}
