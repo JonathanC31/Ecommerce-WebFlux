@@ -48,15 +48,23 @@ public class AgenteDomicilioUseCase {
                         pedidoRepository.findLatestByTelefono(evento.fromPhone(), 2).collectList(),
                         sesionConversacionGateway.obtenerHistorial(evento.fromPhone()).defaultIfEmpty(List.of())
                 )
-                .flatMap(tuple -> geminiAgenteGateway.analizarMensajeDomicilio(
-                        evento.fromPhone(),
-                        evento.profileName(),
-                        evento.textBody(),
-                        tuple.getT1(),
-                        tuple.getT2(),
-                        tuple.getT3()
-                ))
-                .flatMap(decision -> ejecutarDecision(evento, decision))
+                .flatMap(tuple -> EnrutadorRespuestasRapidas.intentarResolverSinIa(
+                                evento.textBody(),
+                                evento.profileName(),
+                                tuple.getT1(),
+                                tuple.getT2(),
+                                tuple.getT3()
+                        )
+                        .map(Mono::just)
+                        .orElseGet(() -> geminiAgenteGateway.analizarMensajeDomicilio(
+                                        evento.fromPhone(),
+                                        evento.profileName(),
+                                        evento.textBody(),
+                                        tuple.getT1(),
+                                        tuple.getT2(),
+                                        tuple.getT3()
+                                )
+                                .flatMap(decision -> ejecutarDecision(evento, decision))))
                 .flatMap(respuestaFinal -> sesionConversacionGateway
                         .guardarInteraccion(evento.fromPhone(), evento.textBody(), respuestaFinal)
                         .onErrorResume(err -> Mono.empty())
