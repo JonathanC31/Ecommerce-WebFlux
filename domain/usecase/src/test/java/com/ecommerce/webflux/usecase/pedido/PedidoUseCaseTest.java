@@ -83,9 +83,9 @@ class PedidoUseCaseTest {
                 .assertNext(pedido -> {
                     assertEquals(EstadoPedido.PREPARANDO, pedido.estado());
                     assertEquals(new BigDecimal("40000.00"), pedido.subtotal());
-                    assertEquals(new BigDecimal("7600.00"), pedido.iva());
-                    assertEquals(new BigDecimal("47600.00"), pedido.total());
-                    assertEquals(new BigDecimal("2400.00"), pedido.cambioEntregar());
+                    assertEquals(new BigDecimal("0.00"), pedido.iva());
+                    assertEquals(new BigDecimal("40000.00"), pedido.total());
+                    assertEquals(new BigDecimal("10000.00"), pedido.cambioEntregar());
                     assertEquals("FAC-000001", pedido.factura().numeroFactura());
                 })
                 .verifyComplete();

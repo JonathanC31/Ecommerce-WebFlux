@@ -20,7 +20,7 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class PedidoUseCase {
 
-    private static final BigDecimal IVA_RATE = new BigDecimal("0.19");
+    private static final BigDecimal IVA_RATE = BigDecimal.ZERO;
     private static final Set<EstadoPedido> ESTADOS_ACTIVOS_COCINA = Set.of(
             EstadoPedido.CONFIRMADO,
             EstadoPedido.PREPARANDO,

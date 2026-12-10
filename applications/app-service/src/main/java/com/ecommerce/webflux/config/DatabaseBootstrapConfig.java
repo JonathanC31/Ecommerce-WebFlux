@@ -29,6 +29,7 @@ public class DatabaseBootstrapConfig {
     private final UsuarioRepository usuarioRepository;
     private final PasswordEncoderGateway passwordEncoderGateway;
     private final boolean schemaInitEnabled;
+    private final boolean seedMenuEnabled;
     private final String bootstrapAdminEmail;
     private final String bootstrapAdminPassword;
     private final String bootstrapAdminName;
@@ -38,6 +39,7 @@ public class DatabaseBootstrapConfig {
             UsuarioRepository usuarioRepository,
             PasswordEncoderGateway passwordEncoderGateway,
             @Value("${app.db.init-schema:true}") boolean schemaInitEnabled,
+            @Value("${app.db.seed-menu:true}") boolean seedMenuEnabled,
             @Value("${app.security.bootstrap-admin.email:}") String bootstrapAdminEmail,
             @Value("${app.security.bootstrap-admin.password:}") String bootstrapAdminPassword,
             @Value("${app.security.bootstrap-admin.name:Administrador}") String bootstrapAdminName
@@ -46,6 +48,7 @@ public class DatabaseBootstrapConfig {
         this.usuarioRepository = usuarioRepository;
         this.passwordEncoderGateway = passwordEncoderGateway;
         this.schemaInitEnabled = schemaInitEnabled;
+        this.seedMenuEnabled = seedMenuEnabled;
         this.bootstrapAdminEmail = bootstrapAdminEmail;
         this.bootstrapAdminPassword = bootstrapAdminPassword;
         this.bootstrapAdminName = bootstrapAdminName;
@@ -56,9 +59,13 @@ public class DatabaseBootstrapConfig {
         ConnectionFactoryInitializer initializer = new ConnectionFactoryInitializer();
         initializer.setConnectionFactory(connectionFactory);
         initializer.setEnabled(schemaInitEnabled);
-        initializer.setDatabasePopulator(
-                new ResourceDatabasePopulator(new ClassPathResource("db/migration/V1__init_schema.sql"))
+        ResourceDatabasePopulator populator = new ResourceDatabasePopulator(
+                new ClassPathResource("db/migration/V1__init_schema.sql")
         );
+        if (seedMenuEnabled) {
+            populator.addScript(new ClassPathResource("db/migration/V2__seed_menu_chowyinn.sql"));
+        }
+        initializer.setDatabasePopulator(populator);
         return initializer;
     }
 
