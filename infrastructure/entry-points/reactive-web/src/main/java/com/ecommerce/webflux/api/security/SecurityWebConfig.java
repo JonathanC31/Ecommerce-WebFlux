@@ -1,6 +1,7 @@
 package com.ecommerce.webflux.api.security;
 
 import com.ecommerce.webflux.model.usuario.gateways.JwtTokenGateway;
+import com.ecommerce.webflux.usecase.auth.AuthUseCase;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -22,6 +23,8 @@ import org.springframework.web.cors.reactive.CorsConfigurationSource;
 import reactor.core.publisher.Mono;
 
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 @Configuration
 @EnableWebFluxSecurity
@@ -31,6 +34,7 @@ public class SecurityWebConfig {
     public SecurityWebFilterChain springSecurityFilterChain(
             ServerHttpSecurity http,
             JwtTokenGateway jwtTokenGateway,
+            AuthUseCase authUseCase,
             CorsConfigurationSource corsConfigurationSource,
             ReactiveOAuth2SuccessHandler oAuth2SuccessHandler,
             ObjectProvider<ReactiveClientRegistrationRepository> clientRegistrationProvider
@@ -40,12 +44,32 @@ public class SecurityWebConfig {
             if (token == null || !jwtTokenGateway.isTokenValid(token)) {
                 return Mono.empty();
             }
-            String email = jwtTokenGateway.extractEmail(token);
-            List<SimpleGrantedAuthority> authorities = jwtTokenGateway.extractRoles(token).stream()
-                    .map(r -> r.startsWith("ROLE_") ? r : "ROLE_" + r)
-                    .map(SimpleGrantedAuthority::new)
-                    .toList();
-            return Mono.just(new UsernamePasswordAuthenticationToken(email, null, authorities));
+
+            Long uid = jwtTokenGateway.extractUserId(token);
+            int tv = jwtTokenGateway.extractTokenVersion(token);
+
+            return authUseCase.esSesionValida(uid, tv)
+                    .flatMap(valida -> {
+                        if (!Boolean.TRUE.equals(valida)) {
+                            return Mono.empty();
+                        }
+                        String subject = jwtTokenGateway.extractEmail(token);
+                        String nombre = (jwtTokenGateway instanceof JwtTokenAdapter adapter)
+                                ? adapter.extractNombre(token)
+                                : subject;
+                        List<SimpleGrantedAuthority> authorities = jwtTokenGateway.extractRoles(token).stream()
+                                .map(r -> r.startsWith("ROLE_") ? r : "ROLE_" + r)
+                                .map(SimpleGrantedAuthority::new)
+                                .toList();
+                        Set<String> roleSet = authorities.stream()
+                                .map(SimpleGrantedAuthority::getAuthority)
+                                .collect(Collectors.toSet());
+
+                        UsernamePasswordAuthenticationToken authToken =
+                                new UsernamePasswordAuthenticationToken(subject, null, authorities);
+                        authToken.setDetails(new AuthenticatedActor(uid, subject, nombre, roleSet));
+                        return Mono.just(authToken);
+                    });
         };
 
         AuthenticationWebFilter jwtWebFilter = new AuthenticationWebFilter(authManager);
@@ -56,9 +80,9 @@ public class SecurityWebConfig {
                 String token = header.substring(7).trim();
                 return Mono.just(new UsernamePasswordAuthenticationToken(token, token));
             }
-            // Soporta token por query param únicamente para EventSource SSE de Cocina
+            // Soporta token por query param exclusivamente en endpoints EventSource SSE
             String path = exchange.getRequest().getPath().value();
-            if (path.startsWith("/api/cocina/pedidos/stream")) {
+            if (path.startsWith("/api/cocina/pedidos/stream") || path.startsWith("/api/operacion/stream")) {
                 String queryToken = exchange.getRequest().getQueryParams().getFirst("token");
                 if (queryToken != null && !queryToken.isBlank()) {
                     return Mono.just(new UsernamePasswordAuthenticationToken(queryToken, queryToken));
@@ -83,11 +107,40 @@ public class SecurityWebConfig {
                         .pathMatchers(HttpMethod.GET, "/api/producto/**").permitAll()
                         .pathMatchers(HttpMethod.POST, "/api/ventas").permitAll()
                         .pathMatchers(HttpMethod.GET, "/api/ventas/*/factura").authenticated()
-                        .pathMatchers("/api/cocina/**").hasAnyRole("USER", "COCINA", "ADMIN")
+
+                        // Bus SSE de Operación
+                        .pathMatchers(HttpMethod.GET, "/api/operacion/stream")
+                            .hasAnyRole("ADMIN", "CAJA", "MESERO", "DOMICILIARIO", "COCINA")
+
+                        // Cocina: solo lectura para COCINA, CAJA y ADMIN (cerrada brecha de USER)
+                        .pathMatchers(HttpMethod.GET, "/api/cocina/**").hasAnyRole("ADMIN", "CAJA", "COCINA")
+                        .pathMatchers("/api/cocina/**").hasAnyRole("ADMIN", "CAJA", "DOMICILIARIO")
+
+                        // Salón y Meseros
+                        .pathMatchers(HttpMethod.PUT, "/api/salon/mesas/**").hasRole("ADMIN")
+                        .pathMatchers(HttpMethod.GET, "/api/salon/mesas", "/api/salon/meseros")
+                            .hasAnyRole("ADMIN", "CAJA", "MESERO")
+                        .pathMatchers(HttpMethod.PUT, "/api/salon/pedidos/*/entregado", "/api/salon/pedidos/*/atendida")
+                            .hasAnyRole("ADMIN", "MESERO")
+                        .pathMatchers(HttpMethod.POST, "/api/salon/pedidos/*/solicitud-anulacion")
+                            .hasAnyRole("ADMIN", "MESERO")
+                        .pathMatchers("/api/salon/**").hasAnyRole("ADMIN", "CAJA", "MESERO")
+
+                        // Caja y Turnos (historial completo exclusivo de ADMIN)
+                        .pathMatchers(HttpMethod.GET, "/api/caja/turnos", "/api/caja/turnos/**").hasRole("ADMIN")
+                        .pathMatchers("/api/caja/**").hasAnyRole("ADMIN", "CAJA")
+
+                        // Domiciliarios
+                        .pathMatchers("/api/domicilios/**").hasAnyRole("ADMIN", "CAJA", "DOMICILIARIO")
+
+                        // Productos: marcar agotado permitido a ADMIN y CAJA (quitado a COCINA)
+                        .pathMatchers(HttpMethod.PATCH, "/api/producto/*/disponibilidad").hasAnyRole("ADMIN", "CAJA")
+                        .pathMatchers(HttpMethod.PUT, "/api/producto/*/disponibilidad").hasAnyRole("ADMIN", "CAJA")
                         .pathMatchers(HttpMethod.POST, "/api/producto/**").hasRole("ADMIN")
                         .pathMatchers(HttpMethod.PUT, "/api/producto/**").hasRole("ADMIN")
-                        .pathMatchers(HttpMethod.PATCH, "/api/producto/**").hasAnyRole("COCINA", "ADMIN")
                         .pathMatchers(HttpMethod.DELETE, "/api/producto/**").hasRole("ADMIN")
+
+                        // Reportes, Contabilidad y Personal (solo ADMIN)
                         .pathMatchers("/api/reportes/**").hasRole("ADMIN")
                         .pathMatchers("/api/contabilidad/**").hasRole("ADMIN")
                         .pathMatchers("/api/admin/**").hasRole("ADMIN")

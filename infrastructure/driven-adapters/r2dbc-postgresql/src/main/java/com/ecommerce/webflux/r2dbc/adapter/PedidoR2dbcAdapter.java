@@ -20,6 +20,15 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class PedidoR2dbcAdapter implements PedidoRepository {
 
+    private static final String SELECT_PEDIDO_FACTURA = """
+            SELECT p.*,
+                   f.id AS factura_id, f.numero_factura, f.fecha_emision, f.estado AS factura_estado,
+                   f.metodo_pago_real, f.monto_recibido AS factura_recibido, f.cambio AS factura_cambio,
+                   f.confirmado_por
+            FROM pedidos p
+            LEFT JOIN facturas f ON f.pedido_id = p.id
+            """;
+
     private final DatabaseClient databaseClient;
     private final TransactionalOperator transactionalOperator;
 
@@ -38,6 +47,46 @@ public class PedidoR2dbcAdapter implements PedidoRepository {
     }
 
     @Override
+    public Mono<Pedido> guardarCambiosPedidoYFactura(Pedido pedido) {
+        return updatePedidoRow(pedido)
+                .then(Mono.defer(() -> pedido.factura() != null
+                        ? updateFacturaRow(pedido.id(), pedido.factura()).then()
+                        : Mono.empty()))
+                .then(findByIdInternal(pedido.id()))
+                .as(transactionalOperator::transactional);
+    }
+
+    @Override
+    public Mono<Pedido> agregarDetallesYActualizarPedido(Pedido pedidoActualizado, List<DetallePedido> nuevosDetalles) {
+        Mono<Void> insertNuevos = Flux.fromIterable(nuevosDetalles)
+                .concatMap(det -> insertDetalleRow(pedidoActualizado.id(), det))
+                .then();
+
+        return insertNuevos
+                .then(updatePedidoRow(pedidoActualizado))
+                .then(Mono.defer(() -> pedidoActualizado.factura() != null
+                        ? updateFacturaRow(pedidoActualizado.id(), pedidoActualizado.factura()).then()
+                        : Mono.empty()))
+                .then(findByIdInternal(pedidoActualizado.id()))
+                .as(transactionalOperator::transactional);
+    }
+
+    @Override
+    public Mono<Pedido> eliminarDetalleYActualizarPedido(Pedido pedidoActualizado, Long detalleId) {
+        return databaseClient.sql("DELETE FROM detalles_pedido WHERE id = :detalleId AND pedido_id = :pedidoId")
+                .bind("detalleId", detalleId)
+                .bind("pedidoId", pedidoActualizado.id())
+                .fetch()
+                .rowsUpdated()
+                .then(updatePedidoRow(pedidoActualizado))
+                .then(Mono.defer(() -> pedidoActualizado.factura() != null
+                        ? updateFacturaRow(pedidoActualizado.id(), pedidoActualizado.factura()).then()
+                        : Mono.empty()))
+                .then(findByIdInternal(pedidoActualizado.id()))
+                .as(transactionalOperator::transactional);
+    }
+
+    @Override
     public Mono<Pedido> findByIdConDetalles(Long id) {
         return findByIdInternal(id);
     }
@@ -48,10 +97,7 @@ public class PedidoR2dbcAdapter implements PedidoRepository {
             return Flux.empty();
         }
         List<String> estadoNames = estados.stream().map(Enum::name).toList();
-        return databaseClient.sql("""
-                        SELECT p.*, f.id AS factura_id, f.numero_factura, f.fecha_emision, f.estado AS factura_estado
-                        FROM pedidos p
-                        LEFT JOIN facturas f ON f.pedido_id = p.id
+        return databaseClient.sql(SELECT_PEDIDO_FACTURA + """
                         WHERE p.estado IN (:estados)
                         ORDER BY p.fecha ASC
                         """)
@@ -63,11 +109,91 @@ public class PedidoR2dbcAdapter implements PedidoRepository {
     }
 
     @Override
-    public Flux<Pedido> findLatestByTelefono(String telefono, int limit) {
+    public Flux<Pedido> findOperativosActivos() {
+        return databaseClient.sql(SELECT_PEDIDO_FACTURA + """
+                        WHERE p.estado <> 'CANCELADO'
+                          AND NOT (
+                              p.estado IN ('ENTREGADO', 'MESA_ATENDIDA')
+                              AND UPPER(COALESCE(f.estado, '')) IN ('PAGADA', 'VALIDADA', 'EMITIDA')
+                          )
+                        ORDER BY p.fecha ASC
+                        """)
+                .map(this::mapPedidoWithFactura)
+                .all()
+                .collectList()
+                .flatMapMany(this::attachDetallesInBatch);
+    }
+
+    @Override
+    public Flux<Pedido> findOperativosPorTipo(TipoServicio tipoServicio) {
+        return databaseClient.sql(SELECT_PEDIDO_FACTURA + """
+                        WHERE p.tipo_servicio = :tipo
+                          AND p.estado <> 'CANCELADO'
+                          AND NOT (
+                              p.estado IN ('ENTREGADO', 'MESA_ATENDIDA')
+                              AND UPPER(COALESCE(f.estado, '')) IN ('PAGADA', 'VALIDADA', 'EMITIDA')
+                          )
+                        ORDER BY p.fecha ASC
+                        """)
+                .bind("tipo", tipoServicio.name())
+                .map(this::mapPedidoWithFactura)
+                .all()
+                .collectList()
+                .flatMapMany(this::attachDetallesInBatch);
+    }
+
+    @Override
+    public Mono<Pedido> findActivoEnMesa(Integer numeroMesa) {
+        if (numeroMesa == null) {
+            return Mono.empty();
+        }
+        return databaseClient.sql(SELECT_PEDIDO_FACTURA + """
+                        WHERE p.numero_mesa = :numeroMesa
+                          AND p.estado <> 'CANCELADO'
+                          AND NOT (
+                              p.estado IN ('ENTREGADO', 'MESA_ATENDIDA')
+                              AND UPPER(COALESCE(f.estado, '')) IN ('PAGADA', 'VALIDADA', 'EMITIDA')
+                          )
+                        ORDER BY CASE WHEN p.tipo_servicio = 'MESA' THEN 0 ELSE 1 END, p.fecha DESC
+                        LIMIT 1
+                        """)
+                .bind("numeroMesa", numeroMesa)
+                .map(this::mapPedidoWithFactura)
+                .one()
+                .flatMap(base -> cargarDetallesDePedido(base.id())
+                        .map(detalles -> base.toBuilder().detalles(detalles).build()));
+    }
+
+    @Override
+    public Flux<Pedido> findPagadosSinTurno() {
+        return databaseClient.sql(SELECT_PEDIDO_FACTURA + """
+                        WHERE p.turno_caja_id IS NULL
+                          AND p.pagado_at IS NOT NULL
+                          AND p.estado <> 'CANCELADO'
+                          AND UPPER(COALESCE(f.estado, '')) IN ('PAGADA', 'VALIDADA', 'EMITIDA')
+                        ORDER BY p.pagado_at ASC
+                        """)
+                .map(this::mapPedidoWithFactura)
+                .all();
+    }
+
+    @Override
+    public Mono<Long> asignarPagosSinTurnoATurno(Long turnoId) {
         return databaseClient.sql("""
-                        SELECT p.*, f.id AS factura_id, f.numero_factura, f.fecha_emision, f.estado AS factura_estado
-                        FROM pedidos p
-                        LEFT JOIN facturas f ON f.pedido_id = p.id
+                        UPDATE pedidos
+                        SET turno_caja_id = :turnoId
+                        WHERE turno_caja_id IS NULL
+                          AND pagado_at IS NOT NULL
+                          AND estado <> 'CANCELADO'
+                        """)
+                .bind("turnoId", turnoId)
+                .fetch()
+                .rowsUpdated();
+    }
+
+    @Override
+    public Flux<Pedido> findLatestByTelefono(String telefono, int limit) {
+        return databaseClient.sql(SELECT_PEDIDO_FACTURA + """
                         WHERE p.cliente_telefono = :telefono
                         ORDER BY p.fecha DESC
                         LIMIT :limit
@@ -91,28 +217,27 @@ public class PedidoR2dbcAdapter implements PedidoRepository {
     }
 
     private Mono<Pedido> findByIdInternal(Long id) {
-        Mono<Pedido> baseMono = databaseClient.sql("""
-                        SELECT p.*, f.id AS factura_id, f.numero_factura, f.fecha_emision, f.estado AS factura_estado
-                        FROM pedidos p
-                        LEFT JOIN facturas f ON f.pedido_id = p.id
-                        WHERE p.id = :id
-                        """)
+        Mono<Pedido> baseMono = databaseClient.sql(SELECT_PEDIDO_FACTURA + " WHERE p.id = :id")
                 .bind("id", id)
                 .map(this::mapPedidoWithFactura)
                 .one();
 
-        Mono<List<DetallePedido>> detallesMono = databaseClient.sql("""
-                        SELECT id, producto_id, nombre_producto, precio_unitario, cantidad, subtotal, especificaciones
+        return baseMono.flatMap(base -> cargarDetallesDePedido(id)
+                .map(detalles -> base.toBuilder().detalles(detalles).build()));
+    }
+
+    private Mono<List<DetallePedido>> cargarDetallesDePedido(Long pedidoId) {
+        return databaseClient.sql("""
+                        SELECT id, producto_id, nombre_producto, precio_unitario, cantidad, subtotal,
+                               especificaciones, ronda, agregado_por_id, agregado_por_nombre
                         FROM detalles_pedido
                         WHERE pedido_id = :pedidoId
-                        ORDER BY id ASC
+                        ORDER BY ronda ASC, id ASC
                         """)
-                .bind("pedidoId", id)
+                .bind("pedidoId", pedidoId)
                 .map(this::mapDetalle)
                 .all()
                 .collectList();
-
-        return baseMono.flatMap(base -> detallesMono.map(detalles -> base.toBuilder().detalles(detalles).build()));
     }
 
     private Flux<Pedido> attachDetallesInBatch(List<Pedido> pedidos) {
@@ -121,10 +246,11 @@ public class PedidoR2dbcAdapter implements PedidoRepository {
         }
         List<Long> ids = pedidos.stream().map(Pedido::id).toList();
         return databaseClient.sql("""
-                        SELECT id, pedido_id, producto_id, nombre_producto, precio_unitario, cantidad, subtotal, especificaciones
+                        SELECT id, pedido_id, producto_id, nombre_producto, precio_unitario, cantidad, subtotal,
+                               especificaciones, ronda, agregado_por_id, agregado_por_nombre
                         FROM detalles_pedido
                         WHERE pedido_id IN (:pedidoIds)
-                        ORDER BY id ASC
+                        ORDER BY ronda ASC, id ASC
                         """)
                 .bind("pedidoIds", ids)
                 .map((row, meta) -> Map.entry(
@@ -150,18 +276,25 @@ public class PedidoR2dbcAdapter implements PedidoRepository {
         DatosEntrega entrega = p.datosEntrega() != null ? p.datosEntrega() : DatosEntrega.builder().build();
         DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
                 INSERT INTO pedidos (
-                    fecha, cliente_nombre, cliente_email, cliente_telefono, cliente_direccion,
+                    fecha, tipo_servicio, numero_mesa, mesero_id, mesero_nombre, turno_caja_id,
+                    vueltas_entregadas, ronda_actual,
+                    cliente_nombre, cliente_email, cliente_telefono, cliente_direccion,
                     barrio_entrega, descripcion_ubicacion, indicaciones_entrega,
                     subtotal, iva, total, metodo_pago, monto_recibido, cambio_entregar,
                     estado, origen_canal
                 ) VALUES (
-                    :fecha, :clienteNombre, :clienteEmail, :clienteTelefono, :clienteDireccion,
+                    :fecha, :tipoServicio, :numeroMesa, :meseroId, :meseroNombre, :turnoCajaId,
+                    :vueltasEntregadas, :rondaActual,
+                    :clienteNombre, :clienteEmail, :clienteTelefono, :clienteDireccion,
                     :barrioEntrega, :descripcionUbicacion, :indicacionesEntrega,
                     :subtotal, :iva, :total, :metodoPago, :montoRecibido, :cambioEntregar,
                     :estado, :origenCanal
                 ) RETURNING id
                 """);
         spec = spec.bind("fecha", p.fecha())
+                .bind("tipoServicio", p.tipoServicioEfectivo().name())
+                .bind("vueltasEntregadas", p.vueltasEntregadas())
+                .bind("rondaActual", p.rondaActualEfectiva())
                 .bind("clienteNombre", p.clienteNombre())
                 .bind("subtotal", p.subtotal())
                 .bind("iva", p.iva())
@@ -169,6 +302,10 @@ public class PedidoR2dbcAdapter implements PedidoRepository {
                 .bind("metodoPago", p.metodoPago().name())
                 .bind("estado", p.estado().name())
                 .bind("origenCanal", p.origenCanal().name());
+        spec = bindNullable(spec, "numeroMesa", p.numeroMesa(), Integer.class);
+        spec = bindNullable(spec, "meseroId", p.meseroId(), Long.class);
+        spec = bindNullable(spec, "meseroNombre", p.meseroNombre(), String.class);
+        spec = bindNullable(spec, "turnoCajaId", p.turnoCajaId(), Long.class);
         spec = bindNullable(spec, "clienteEmail", p.clienteEmail(), String.class);
         spec = bindNullable(spec, "clienteTelefono", p.clienteTelefono(), String.class);
         spec = bindNullable(spec, "clienteDireccion", p.clienteDireccion(), String.class);
@@ -180,12 +317,61 @@ public class PedidoR2dbcAdapter implements PedidoRepository {
         return spec.map((row, meta) -> row.get("id", Long.class)).one();
     }
 
+    private Mono<Long> updatePedidoRow(Pedido p) {
+        DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
+                UPDATE pedidos
+                SET subtotal = :subtotal,
+                    iva = :iva,
+                    total = :total,
+                    metodo_pago = :metodoPago,
+                    monto_recibido = :montoRecibido,
+                    cambio_entregar = :cambioEntregar,
+                    estado = :estado,
+                    ronda_actual = :rondaActual,
+                    vueltas_entregadas = :vueltasEntregadas,
+                    turno_caja_id = :turnoCajaId,
+                    en_espera_at = :enEsperaAt,
+                    en_camino_at = :enCaminoAt,
+                    entregado_at = :entregadoAt,
+                    mesa_atendida_at = :mesaAtendidaAt,
+                    pagado_at = :pagadoAt,
+                    entregado_por_id = :entregadoPorId,
+                    entregado_por_nombre = :entregadoPorNombre,
+                    motivo_cancelacion = :motivoCancelacion
+                WHERE id = :id
+                """)
+                .bind("subtotal", p.subtotal())
+                .bind("iva", p.iva())
+                .bind("total", p.total())
+                .bind("metodoPago", p.metodoPago().name())
+                .bind("estado", p.estado().name())
+                .bind("rondaActual", p.rondaActualEfectiva())
+                .bind("vueltasEntregadas", p.vueltasEntregadas())
+                .bind("id", p.id());
+        spec = bindNullable(spec, "montoRecibido", p.montoRecibido(), BigDecimal.class);
+        spec = bindNullable(spec, "cambioEntregar", p.cambioEntregar(), BigDecimal.class);
+        spec = bindNullable(spec, "turnoCajaId", p.turnoCajaId(), Long.class);
+        spec = bindNullable(spec, "enEsperaAt", p.enEsperaAt(), LocalDateTime.class);
+        spec = bindNullable(spec, "enCaminoAt", p.enCaminoAt(), LocalDateTime.class);
+        spec = bindNullable(spec, "entregadoAt", p.entregadoAt(), LocalDateTime.class);
+        spec = bindNullable(spec, "mesaAtendidaAt", p.mesaAtendidaAt(), LocalDateTime.class);
+        spec = bindNullable(spec, "pagadoAt", p.pagadoAt(), LocalDateTime.class);
+        spec = bindNullable(spec, "entregadoPorId", p.entregadoPorId(), Long.class);
+        spec = bindNullable(spec, "entregadoPorNombre", p.entregadoPorNombre(), String.class);
+        spec = bindNullable(spec, "motivoCancelacion", p.motivoCancelacion(), String.class);
+        return spec.fetch().rowsUpdated();
+    }
+
     private Mono<Long> insertFacturaRow(Long pedidoId, String numeroFactura, Factura f) {
-        return databaseClient.sql("""
-                        INSERT INTO facturas (pedido_id, numero_factura, fecha_emision, subtotal, iva, total, estado)
-                        VALUES (:pedidoId, :numeroFactura, :fechaEmision, :subtotal, :iva, :total, :estado)
-                        RETURNING id
-                        """)
+        DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
+                INSERT INTO facturas (
+                    pedido_id, numero_factura, fecha_emision, subtotal, iva, total,
+                    estado, metodo_pago_real, monto_recibido, cambio, confirmado_por
+                ) VALUES (
+                    :pedidoId, :numeroFactura, :fechaEmision, :subtotal, :iva, :total,
+                    :estado, :metodoPagoReal, :montoRecibido, :cambio, :confirmadoPor
+                ) RETURNING id
+                """)
                 .bind("pedidoId", pedidoId)
                 .bind("numeroFactura", numeroFactura)
                 .bind("fechaEmision", f.fechaEmision())
@@ -193,25 +379,58 @@ public class PedidoR2dbcAdapter implements PedidoRepository {
                 .bind("iva", f.iva())
                 .bind("total", f.total())
                 .bind("estado", f.estado())
-                .map((row, meta) -> row.get("id", Long.class))
-                .one();
+                .bind("cambio", defaultZero(f.cambio()));
+        spec = bindNullable(spec, "metodoPagoReal", f.metodoPagoReal(), String.class);
+        spec = bindNullable(spec, "montoRecibido", f.montoRecibido(), BigDecimal.class);
+        spec = bindNullable(spec, "confirmadoPor", f.confirmadoPor(), String.class);
+        return spec.map((row, meta) -> row.get("id", Long.class)).one();
+    }
+
+    private Mono<Long> updateFacturaRow(Long pedidoId, Factura f) {
+        DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
+                UPDATE facturas
+                SET subtotal = :subtotal,
+                    iva = :iva,
+                    total = :total,
+                    estado = :estado,
+                    metodo_pago_real = :metodoPagoReal,
+                    monto_recibido = :montoRecibido,
+                    cambio = :cambio,
+                    confirmado_por = :confirmadoPor
+                WHERE pedido_id = :pedidoId
+                """)
+                .bind("subtotal", f.subtotal())
+                .bind("iva", f.iva())
+                .bind("total", f.total())
+                .bind("estado", f.estado())
+                .bind("cambio", defaultZero(f.cambio()))
+                .bind("pedidoId", pedidoId);
+        spec = bindNullable(spec, "metodoPagoReal", f.metodoPagoReal(), String.class);
+        spec = bindNullable(spec, "montoRecibido", f.montoRecibido(), BigDecimal.class);
+        spec = bindNullable(spec, "confirmadoPor", f.confirmadoPor(), String.class);
+        return spec.fetch().rowsUpdated();
     }
 
     private Mono<Long> insertDetalleRow(Long pedidoId, DetallePedido d) {
         DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
                 INSERT INTO detalles_pedido (
-                    pedido_id, producto_id, nombre_producto, precio_unitario, cantidad, subtotal, especificaciones
+                    pedido_id, producto_id, nombre_producto, precio_unitario, cantidad, subtotal,
+                    especificaciones, ronda, agregado_por_id, agregado_por_nombre
                 ) VALUES (
-                    :pedidoId, :productoId, :nombreProducto, :precioUnitario, :cantidad, :subtotal, :especificaciones
+                    :pedidoId, :productoId, :nombreProducto, :precioUnitario, :cantidad, :subtotal,
+                    :especificaciones, :ronda, :agregadoPorId, :agregadoPorNombre
                 )
                 """)
                 .bind("pedidoId", pedidoId)
                 .bind("nombreProducto", d.nombreProducto())
                 .bind("precioUnitario", d.precioUnitario())
                 .bind("cantidad", d.cantidad())
-                .bind("subtotal", d.subtotal());
+                .bind("subtotal", d.subtotal())
+                .bind("ronda", d.rondaEfectiva());
         spec = bindNullable(spec, "productoId", d.productoId(), Long.class);
         spec = bindNullable(spec, "especificaciones", d.especificaciones(), String.class);
+        spec = bindNullable(spec, "agregadoPorId", d.agregadoPorId(), Long.class);
+        spec = bindNullable(spec, "agregadoPorNombre", d.agregadoPorNombre(), String.class);
         return spec.fetch().rowsUpdated();
     }
 
@@ -221,6 +440,8 @@ public class PedidoR2dbcAdapter implements PedidoRepository {
         BigDecimal subtotal = defaultZero(row.get("subtotal", BigDecimal.class));
         BigDecimal iva = defaultZero(row.get("iva", BigDecimal.class));
         BigDecimal total = defaultZero(row.get("total", BigDecimal.class));
+        Boolean vueltas = row.get("vueltas_entregadas", Boolean.class);
+        Integer rondaActual = row.get("ronda_actual", Integer.class);
 
         Factura factura = numeroFactura != null
                 ? Factura.builder()
@@ -232,12 +453,23 @@ public class PedidoR2dbcAdapter implements PedidoRepository {
                         .iva(iva)
                         .total(total)
                         .estado(row.get("factura_estado", String.class))
+                        .metodoPagoReal(row.get("metodo_pago_real", String.class))
+                        .montoRecibido(row.get("factura_recibido", BigDecimal.class))
+                        .cambio(defaultZero(row.get("factura_cambio", BigDecimal.class)))
+                        .confirmadoPor(row.get("confirmado_por", String.class))
                         .build()
                 : null;
 
         return Pedido.builder()
                 .id(pedidoId)
                 .fecha(row.get("fecha", LocalDateTime.class))
+                .tipoServicio(parseEnum(TipoServicio.class, row.get("tipo_servicio", String.class), TipoServicio.DOMICILIO))
+                .numeroMesa(row.get("numero_mesa", Integer.class))
+                .meseroId(row.get("mesero_id", Long.class))
+                .meseroNombre(row.get("mesero_nombre", String.class))
+                .turnoCajaId(row.get("turno_caja_id", Long.class))
+                .vueltasEntregadas(Boolean.TRUE.equals(vueltas))
+                .rondaActual(rondaActual != null ? rondaActual : 1)
                 .clienteNombre(row.get("cliente_nombre", String.class))
                 .clienteEmail(row.get("cliente_email", String.class))
                 .clienteTelefono(row.get("cliente_telefono", String.class))
@@ -255,6 +487,14 @@ public class PedidoR2dbcAdapter implements PedidoRepository {
                 .cambioEntregar(defaultZero(row.get("cambio_entregar", BigDecimal.class)))
                 .estado(parseEnum(EstadoPedido.class, row.get("estado", String.class), EstadoPedido.PREPARANDO))
                 .origenCanal(parseEnum(OrigenCanal.class, row.get("origen_canal", String.class), OrigenCanal.WEB))
+                .enEsperaAt(row.get("en_espera_at", LocalDateTime.class))
+                .enCaminoAt(row.get("en_camino_at", LocalDateTime.class))
+                .entregadoAt(row.get("entregado_at", LocalDateTime.class))
+                .mesaAtendidaAt(row.get("mesa_atendida_at", LocalDateTime.class))
+                .pagadoAt(row.get("pagado_at", LocalDateTime.class))
+                .entregadoPorId(row.get("entregado_por_id", Long.class))
+                .entregadoPorNombre(row.get("entregado_por_nombre", String.class))
+                .motivoCancelacion(row.get("motivo_cancelacion", String.class))
                 .factura(factura)
                 .detalles(List.of())
                 .build();
@@ -262,6 +502,7 @@ public class PedidoR2dbcAdapter implements PedidoRepository {
 
     private DetallePedido mapDetalle(io.r2dbc.spi.Row row, io.r2dbc.spi.RowMetadata meta) {
         Integer cantidad = row.get("cantidad", Integer.class);
+        Integer ronda = row.get("ronda", Integer.class);
         return DetallePedido.builder()
                 .id(row.get("id", Long.class))
                 .productoId(row.get("producto_id", Long.class))
@@ -270,6 +511,9 @@ public class PedidoR2dbcAdapter implements PedidoRepository {
                 .cantidad(cantidad != null ? cantidad : 0)
                 .subtotal(defaultZero(row.get("subtotal", BigDecimal.class)))
                 .especificaciones(row.get("especificaciones", String.class))
+                .ronda(ronda != null ? ronda : 1)
+                .agregadoPorId(row.get("agregado_por_id", Long.class))
+                .agregadoPorNombre(row.get("agregado_por_nombre", String.class))
                 .build();
     }
 

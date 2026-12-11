@@ -12,6 +12,7 @@ import org.springframework.transaction.ReactiveTransactionManager;
 import org.springframework.transaction.reactive.TransactionalOperator;
 
 import java.time.Duration;
+import java.util.Map;
 
 @Configuration
 public class PostgreSQLConnectionPool {
@@ -37,6 +38,7 @@ public class PostgreSQLConnectionPool {
                 .schema(schema)
                 .username(username)
                 .password(password)
+                .options(Map.of("TimeZone", "America/Bogota"))
                 .build();
 
         ConnectionPoolConfiguration poolConfiguration = ConnectionPoolConfiguration.builder()

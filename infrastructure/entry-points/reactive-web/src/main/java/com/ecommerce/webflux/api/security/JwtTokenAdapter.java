@@ -23,7 +23,7 @@ public class JwtTokenAdapter implements JwtTokenGateway {
 
     public JwtTokenAdapter(
             @Value("${app.security.jwt.secret}") String secret,
-            @Value("${app.security.jwt.expiration-ms:3600000}") long expirationMs
+            @Value("${app.security.jwt.expiration-ms:43200000}") long expirationMs
     ) {
         this.signingKey = buildKey(secret);
         this.expirationMs = expirationMs;
@@ -31,7 +31,7 @@ public class JwtTokenAdapter implements JwtTokenGateway {
 
     @Override
     public String generateToken(Usuario usuario) {
-        List<String> roles = usuario.roles() == null
+        List<String> roles = usuario.roles() == null || usuario.roles().isEmpty()
                 ? List.of("ROLE_USER")
                 : usuario.roles().stream()
                         .map(r -> r.startsWith("ROLE_") ? r : "ROLE_" + r)
@@ -39,20 +39,56 @@ public class JwtTokenAdapter implements JwtTokenGateway {
 
         Date now = new Date();
         Date expiration = new Date(now.getTime() + expirationMs);
+        String subject = usuario.identificadorPrincipal();
 
-        return Jwts.builder()
-                .subject(usuario.email())
+        var builder = Jwts.builder()
+                .subject(subject)
                 .claim("roles", roles)
                 .claim("nombre", usuario.nombre())
+                .claim("tv", usuario.tokenVersion())
                 .issuedAt(now)
-                .expiration(expiration)
-                .signWith(signingKey)
-                .compact();
+                .expiration(expiration);
+
+        if (usuario.id() != null) {
+            builder.claim("uid", usuario.id());
+        }
+
+        return builder.signWith(signingKey).compact();
     }
 
     @Override
     public String extractEmail(String token) {
         return extractClaims(token).getSubject();
+    }
+
+    @Override
+    public Long extractUserId(String token) {
+        Object raw = extractClaims(token).get("uid");
+        if (raw instanceof Number num) {
+            return num.longValue();
+        }
+        if (raw instanceof String s && !s.isBlank()) {
+            try {
+                return Long.parseLong(s);
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    @Override
+    public int extractTokenVersion(String token) {
+        Object raw = extractClaims(token).get("tv");
+        if (raw instanceof Number num) {
+            return num.intValue();
+        }
+        return 0;
+    }
+
+    public String extractNombre(String token) {
+        Object raw = extractClaims(token).get("nombre");
+        return raw != null ? String.valueOf(raw) : extractEmail(token);
     }
 
     @Override
@@ -97,7 +133,6 @@ public class JwtTokenAdapter implements JwtTokenGateway {
                 return Keys.hmacShaKeyFor(decoded);
             }
         } catch (Exception ignored) {
-            // Si no es Base64 válido se usan bytes UTF-8 directos si cumplen longitud mínima
         }
         byte[] raw = secret.getBytes(StandardCharsets.UTF_8);
         if (raw.length < 32) {

@@ -1,5 +1,6 @@
 package com.ecommerce.webflux.usecase.contabilidad;
 
+import com.ecommerce.webflux.model.common.AppTime;
 import com.ecommerce.webflux.model.contabilidad.CategoriaEgreso;
 import com.ecommerce.webflux.model.contabilidad.Egreso;
 import com.ecommerce.webflux.model.contabilidad.gateways.EgresoRepository;
@@ -10,7 +11,6 @@ import reactor.core.publisher.Mono;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.time.LocalDateTime;
 
 @RequiredArgsConstructor
 public class ContabilidadUseCase {
@@ -31,7 +31,9 @@ public class ContabilidadUseCase {
                 .descripcion(descripcion.trim())
                 .monto(monto.setScale(2, RoundingMode.HALF_UP))
                 .categoria(categoriaNormalizada)
-                .fecha(LocalDateTime.now())
+                .fecha(AppTime.now())
+                .pagadoConCaja(false)
+                .tipo("GASTO")
                 .build();
 
         return egresoRepository.save(nuevo);

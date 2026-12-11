@@ -25,4 +25,9 @@ public class EgresoData {
     private String categoria;
     @Column("referencia_id")
     private Long referenciaId;
+    @Column("turno_caja_id")
+    private Long turnoCajaId;
+    @Column("pagado_con_caja")
+    private Boolean pagadoConCaja;
+    private String tipo;
 }

@@ -65,6 +65,7 @@ public class DatabaseBootstrapConfig {
         if (seedMenuEnabled) {
             populator.addScript(new ClassPathResource("db/migration/V2__seed_menu_chowyinn.sql"));
         }
+        populator.addScript(new ClassPathResource("db/migration/V3__operacion_salon_caja.sql"));
         initializer.setDatabasePopulator(populator);
         return initializer;
     }
@@ -74,7 +75,7 @@ public class DatabaseBootstrapConfig {
         if (!schemaInitEnabled) {
             return;
         }
-        Flux.fromIterable(List.of("ADMIN", "USER", "COCINA"))
+        Flux.fromIterable(List.of("ADMIN", "USER", "COCINA", "CAJA", "MESERO", "DOMICILIARIO"))
                 .concatMap(rolRepository::ensureRoleExists)
                 .then(Mono.defer(this::seedAdminIfConfigured))
                 .doOnError(err -> log.log(Level.WARNING, "No se pudo ejecutar semilla inicial: {0}", err.getMessage()))

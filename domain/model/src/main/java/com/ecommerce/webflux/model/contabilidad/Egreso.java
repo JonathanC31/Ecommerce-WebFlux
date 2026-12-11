@@ -12,6 +12,12 @@ public record Egreso(
         BigDecimal monto,
         LocalDateTime fecha,
         String categoria,
-        Long referenciaId
+        Long referenciaId,
+        Long turnoCajaId,
+        boolean pagadoConCaja,
+        String tipo
 ) {
+    public String tipoEfectivo() {
+        return tipo != null && !tipo.isBlank() ? tipo : "GASTO";
+    }
 }

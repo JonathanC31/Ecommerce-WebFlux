@@ -18,7 +18,7 @@ public class AuthHandler {
 
     public Mono<ServerResponse> login(ServerRequest request) {
         return request.bodyToMono(LoginRequest.class)
-                .flatMap(body -> authUseCase.login(body.email(), body.password()))
+                .flatMap(body -> authUseCase.login(body.identificador(), body.password()))
                 .flatMap(token -> ServerResponse.ok()
                         .contentType(MediaType.APPLICATION_JSON)
                         .bodyValue(token));

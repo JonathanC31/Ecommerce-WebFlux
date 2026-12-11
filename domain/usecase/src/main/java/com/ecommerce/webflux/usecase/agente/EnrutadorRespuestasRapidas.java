@@ -369,7 +369,7 @@ public final class EnrutadorRespuestasRapidas {
             case CONFIRMADO, PREPARANDO -> "En preparación en cocina 👨‍🍳";
             case LISTO_DESPACHO -> "Listo para salir con el domiciliario 📦";
             case EN_CAMINO -> "En camino a tu dirección 🛵";
-            case ENTREGADO -> "Entregado ✅";
+            case ENTREGADO, ENTREGADO_EN_MESA, MESA_ATENDIDA -> "Entregado ✅";
             case CANCELADO -> "Cancelado ❌";
         };
     }

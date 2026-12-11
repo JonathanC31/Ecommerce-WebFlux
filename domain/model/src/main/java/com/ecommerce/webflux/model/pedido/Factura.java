@@ -14,6 +14,13 @@ public record Factura(
         BigDecimal subtotal,
         BigDecimal iva,
         BigDecimal total,
-        String estado
+        String estado,
+        String metodoPagoReal,
+        BigDecimal montoRecibido,
+        BigDecimal cambio,
+        String confirmadoPor
 ) {
+    public boolean estaPagada() {
+        return "PAGADA".equalsIgnoreCase(estado) || "VALIDADA".equalsIgnoreCase(estado);
+    }
 }

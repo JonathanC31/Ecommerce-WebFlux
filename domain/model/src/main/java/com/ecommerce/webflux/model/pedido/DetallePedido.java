@@ -12,6 +12,12 @@ public record DetallePedido(
         BigDecimal precioUnitario,
         int cantidad,
         BigDecimal subtotal,
-        String especificaciones
+        String especificaciones,
+        Integer ronda,
+        Long agregadoPorId,
+        String agregadoPorNombre
 ) {
+    public int rondaEfectiva() {
+        return ronda != null && ronda > 0 ? ronda : 1;
+    }
 }

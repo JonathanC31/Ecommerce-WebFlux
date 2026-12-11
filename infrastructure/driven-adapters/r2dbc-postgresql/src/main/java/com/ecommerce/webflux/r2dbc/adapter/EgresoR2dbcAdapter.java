@@ -24,6 +24,9 @@ public class EgresoR2dbcAdapter implements EgresoRepository {
                 .fecha(egreso.fecha())
                 .categoria(egreso.categoria())
                 .referenciaId(egreso.referenciaId())
+                .turnoCajaId(egreso.turnoCajaId())
+                .pagadoConCaja(egreso.pagadoConCaja())
+                .tipo(egreso.tipoEfectivo())
                 .build();
         return repository.save(data).map(this::toDomain);
     }
@@ -46,6 +49,9 @@ public class EgresoR2dbcAdapter implements EgresoRepository {
                 .fecha(d.getFecha())
                 .categoria(d.getCategoria())
                 .referenciaId(d.getReferenciaId())
+                .turnoCajaId(d.getTurnoCajaId())
+                .pagadoConCaja(Boolean.TRUE.equals(d.getPagadoConCaja()))
+                .tipo(d.getTipo() != null ? d.getTipo() : "GASTO")
                 .build();
     }
 }

@@ -4,6 +4,7 @@ import com.ecommerce.webflux.model.contabilidad.*;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 public interface ReportesQueryGateway {
@@ -16,4 +17,5 @@ public interface ReportesQueryGateway {
     Mono<ResumenFacturacion> obtenerResumenFacturacion(LocalDateTime inicioMes, LocalDateTime finMes);
     Mono<ResumenContabilidad> obtenerResumenContabilidad(LocalDateTime inicioMes, LocalDateTime finMes);
     Flux<MovimientoContable> listarMovimientosContables(int limit);
+    Mono<ResumenSemanalContabilidad> obtenerResumenSemanal(LocalDate lunesInicio);
 }

@@ -11,6 +11,9 @@ import org.springframework.web.reactive.function.server.ServerRequest;
 import org.springframework.web.reactive.function.server.ServerResponse;
 import reactor.core.publisher.Mono;
 
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
+
 @Component
 @RequiredArgsConstructor
 public class ContabilidadReportesHandler {
@@ -82,6 +85,38 @@ public class ContabilidadReportesHandler {
 
     public Mono<ServerResponse> movimientosContables(ServerRequest request) {
         return reportesUseCase.listarMovimientosContables()
+                .collectList()
+                .flatMap(list -> ServerResponse.ok().contentType(MediaType.APPLICATION_JSON).bodyValue(list));
+    }
+
+    public Mono<ServerResponse> resumenSemanalContabilidad(ServerRequest request) {
+        LocalDate fechaRef = request.queryParam("semana")
+                .filter(s -> !s.isBlank())
+                .map(raw -> {
+                    try {
+                        return LocalDate.parse(raw.trim());
+                    } catch (DateTimeParseException ex) {
+                        throw DomainException.badRequest("Formato de fecha inválido (use YYYY-MM-DD): " + raw);
+                    }
+                })
+                .orElse(null);
+
+        return reportesUseCase.obtenerResumenSemanal(fechaRef)
+                .flatMap(res -> ServerResponse.ok().contentType(MediaType.APPLICATION_JSON).bodyValue(res));
+    }
+
+    public Mono<ServerResponse> ultimasSemanasContabilidad(ServerRequest request) {
+        int n = request.queryParam("n")
+                .map(raw -> {
+                    try {
+                        return Integer.parseInt(raw.trim());
+                    } catch (NumberFormatException ex) {
+                        return 8;
+                    }
+                })
+                .orElse(8);
+
+        return reportesUseCase.listarUltimasSemanas(n)
                 .collectList()
                 .flatMap(list -> ServerResponse.ok().contentType(MediaType.APPLICATION_JSON).bodyValue(list));
     }
